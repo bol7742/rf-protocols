@@ -154,3 +154,18 @@ def test_frisquet_ers_command_rejects_out_of_range_parameters(
     parameters.update(overrides)
     with pytest.raises(ValueError, match=error):
         FrisquetERSCommand(**parameters)
+
+
+@pytest.mark.parametrize("parameter", ("device_id", "mode", "flow_temperature_c"))
+@pytest.mark.parametrize("value", (False, True))
+def test_frisquet_ers_command_rejects_booleans(parameter: str, value: bool) -> None:
+    """Reject booleans before they can be interpreted as protocol values."""
+    parameters = {
+        "device_id": 0x000102,
+        "mode": FrisquetERSMode.COMFORT,
+        "flow_temperature_c": 30,
+    }
+    parameters[parameter] = value
+
+    with pytest.raises(TypeError, match=parameter):
+        FrisquetERSCommand(**parameters)
