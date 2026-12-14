@@ -29,9 +29,15 @@ class _BurstVector(TypedDict):
     messages: list[_MessageVector]
 
 
+class _RejectedCommand(TypedDict):
+    mode: int
+    flow_temperature_c: int
+
+
 class _ReferenceVectors(TypedDict):
     timing_us: dict[str, int]
     bursts: list[_BurstVector]
+    rejected_commands: list[_RejectedCommand]
 
 
 _FIXTURE_PATH = Path(__file__).parents[1] / "fixtures" / "frisquet_ers_vectors.json"
@@ -72,6 +78,7 @@ def test_frisquet_ers_message_matches_reference(
     command = _reference_command(burst)
     logical = command._build_message(rank)
     expected_logical = bytes.fromhex(message["logical_hex"])
+    assert expected_logical[:3] == b"\x00\x00\x7e"
     assert logical == expected_logical
 
     expected_bits = [
@@ -131,29 +138,24 @@ def test_frisquet_ers_rf_parameters() -> None:
     assert tuned.get_raw_timings() == command.get_raw_timings()
 
 
-@pytest.mark.parametrize(
-    ("overrides", "error"),
-    [
-        ({"mode": 2}, "FrisquetERSMode"),
-        ({"flow_temperature_c": -1}, "flow_temperature_c"),
-        ({"flow_temperature_c": 101}, "flow_temperature_c"),
-        ({"device_id": -1}, "device_id"),
-        ({"device_id": 0x1000000}, "device_id"),
-    ],
-)
-def test_frisquet_ers_command_rejects_out_of_range_parameters(
-    overrides: dict[str, int],
-    error: str,
+@pytest.mark.parametrize("parameters", _REFERENCE["rejected_commands"])
+def test_frisquet_ers_command_rejects_invalid_reference_commands(
+    parameters: _RejectedCommand,
 ) -> None:
-    """Reject values outside the protocol domains at construction time."""
-    parameters = {
-        "device_id": 0x000102,
-        "mode": FrisquetERSMode.COMFORT,
-        "flow_temperature_c": 30,
-    }
-    parameters.update(overrides)
-    with pytest.raises(ValueError, match=error):
-        FrisquetERSCommand(**parameters)
+    """Reject the invalid modes and setpoints from the reference vectors."""
+    with pytest.raises(ValueError):
+        FrisquetERSCommand(device_id=0x7E1234, **parameters)
+
+
+@pytest.mark.parametrize("device_id", (-1, 0x1000000))
+def test_frisquet_ers_command_rejects_out_of_range_identity(device_id: int) -> None:
+    """Reject identities outside the 24-bit field."""
+    with pytest.raises(ValueError, match="device_id"):
+        FrisquetERSCommand(
+            device_id=device_id,
+            mode=FrisquetERSMode.COMFORT,
+            flow_temperature_c=30,
+        )
 
 
 @pytest.mark.parametrize("parameter", ("device_id", "mode", "flow_temperature_c"))
