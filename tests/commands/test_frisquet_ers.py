@@ -48,7 +48,7 @@ _GAP_LEVELS = "0" * (_REFERENCE["timing_us"]["low_after_message"] // _HALF_BIT_U
 
 def _reference_command(burst: _BurstVector) -> FrisquetERSCommand:
     return FrisquetERSCommand(
-        device_id=int.from_bytes(bytes.fromhex(burst["identity_hex"]), "big"),
+        device_id=int.from_bytes(bytes.fromhex(burst["identity_hex"])[1:], "big"),
         mode=FrisquetERSMode(burst["mode"]),
         flow_temperature_c=burst["flow_temperature_c"],
     )
@@ -104,19 +104,19 @@ def test_frisquet_ers_burst_matches_reference(burst: _BurstVector) -> None:
 
 @pytest.mark.parametrize(
     ("device_id", "expected"),
-    [(0, b"\x00\x00\x00"), (0x000102, b"\x00\x01\x02"), (0xFFFFFF, b"\xff\xff\xff")],
+    [(0, b"\x00\x00"), (0x0034, b"\x00\x34"), (0xFFFF, b"\xff\xff")],
 )
-def test_frisquet_ers_identity_occupies_three_octets(
+def test_frisquet_ers_header_precedes_two_byte_identity(
     device_id: int,
     expected: bytes,
 ) -> None:
-    """Preserve leading zero octets and accept the 24-bit endpoints."""
+    """Write the fixed header and preserve both device ID bytes."""
     command = FrisquetERSCommand(
         device_id=device_id,
         mode=FrisquetERSMode.REDUCED,
         flow_temperature_c=0,
     )
-    assert command._build_message(0)[2:5] == expected
+    assert command._build_message(0)[:5] == b"\x00\x00\x7e" + expected
 
 
 def test_frisquet_ers_rf_parameters() -> None:
@@ -144,12 +144,12 @@ def test_frisquet_ers_command_rejects_invalid_reference_commands(
 ) -> None:
     """Reject the invalid modes and setpoints from the reference vectors."""
     with pytest.raises(ValueError):
-        FrisquetERSCommand(device_id=0x7E1234, **parameters)
+        FrisquetERSCommand(device_id=0x1234, **parameters)
 
 
-@pytest.mark.parametrize("device_id", (-1, 0x1000000))
+@pytest.mark.parametrize("device_id", (-1, 0x10000, 0x7E1234))
 def test_frisquet_ers_command_rejects_out_of_range_identity(device_id: int) -> None:
-    """Reject identities outside the 24-bit field."""
+    """Reject values outside the 16-bit device ID field."""
     with pytest.raises(ValueError, match="device_id"):
         FrisquetERSCommand(
             device_id=device_id,

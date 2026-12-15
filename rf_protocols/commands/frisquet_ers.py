@@ -45,11 +45,11 @@ class FrisquetERSCommand(RadioFrequencyCommand):
         flow_temperature_c: int,
         frequency: int = _DEFAULT_FREQUENCY,
     ) -> None:
-        """Initialize a command with a 24-bit identity and whole-degree setpoint."""
+        """Initialize a command with a 16-bit device ID and whole-degree setpoint."""
         if isinstance(device_id, bool) or not isinstance(device_id, int):
             raise TypeError("device_id must be an integer")
-        if not 0 <= device_id <= 0xFFFFFF:
-            raise ValueError("device_id must be in range 0..0xFFFFFF (24-bit)")
+        if not 0 <= device_id <= 0xFFFF:
+            raise ValueError("device_id must be in range 0..0xFFFF (16-bit)")
         if isinstance(flow_temperature_c, bool) or not isinstance(
             flow_temperature_c, int
         ):
@@ -76,7 +76,8 @@ class FrisquetERSCommand(RadioFrequencyCommand):
             (
                 0x00,
                 0x00,
-                *self.device_id.to_bytes(3, "big"),
+                0x7E,
+                *self.device_id.to_bytes(2, "big"),
                 0x00,
                 0x20,
                 0x00,
