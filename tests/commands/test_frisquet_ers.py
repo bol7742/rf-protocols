@@ -14,7 +14,6 @@ from rf_protocols.commands.frisquet_ers import (
     FrisquetERSFrame,
     FrisquetERSMode,
     _iter_wire_bits,
-    decode_burst,
     decode_frame,
 )
 
@@ -206,7 +205,7 @@ def test_frisquet_ers_decode_frame_matches_reference(
     """Decode an independent message with or without its trailing pause."""
     levels = message["gpio_half_bits"]
     expected = _expected_frame(burst, rank)
-    assert decode_frame(_reference_timings(levels), tolerance_us=0) == expected
+    assert decode_frame(tuple(_reference_timings(levels)), tolerance_us=0) == expected
     assert decode_frame(_reference_timings(levels + _GAP_LEVELS)) == expected
 
 
@@ -226,36 +225,24 @@ def test_frisquet_ers_decode_frame_with_rmt_idle(
     assert decode_frame(high_idle, idle_us=idle_us) == expected
 
 
-@pytest.mark.parametrize("burst", _REFERENCE["bursts"], ids=lambda burst: burst["name"])
-def test_frisquet_ers_decode_burst_matches_reference(burst: _BurstVector) -> None:
-    """Use independent GPIO runs and verify the encoder's complete output."""
-    levels = _GAP_LEVELS.join(
-        message["gpio_half_bits"] for message in burst["messages"]
-    )
-    expected = tuple(_expected_frame(burst, rank) for rank in range(3))
-    assert decode_burst(_reference_timings(levels + _GAP_LEVELS)) == expected
-    assert decode_burst(tuple(_reference_timings(levels)), tolerance_us=0) == expected
-    assert decode_burst(_reference_command(burst).get_raw_timings()) == expected
-
-
+@pytest.mark.parametrize("rank", (0, 2))
 @pytest.mark.parametrize(
     ("change", "tolerance_us"), [(-200, 200), (200, 200), (-412, 412), (412, 412)]
 )
-def test_frisquet_ers_decode_burst_accepts_tolerance_bounds(
+def test_frisquet_ers_decode_frame_accepts_tolerance_bounds(
+    rank: int,
     change: int,
     tolerance_us: int,
 ) -> None:
     """Apply absolute tolerance to both data pulses and low pauses."""
     burst = _REFERENCE["bursts"][0]
-    levels = "".join(
-        message["gpio_half_bits"] + _GAP_LEVELS for message in burst["messages"]
-    )
+    levels = burst["messages"][rank]["gpio_half_bits"] + _GAP_LEVELS
     durations = [
         timing + (change if timing > 0 else -change)
         for timing in _reference_timings(levels)
     ]
-    assert decode_burst(durations, tolerance_us=tolerance_us) == tuple(
-        _expected_frame(burst, rank) for rank in range(3)
+    assert decode_frame(durations, tolerance_us=tolerance_us) == _expected_frame(
+        burst, rank
     )
 
 
@@ -264,8 +251,6 @@ def test_frisquet_ers_decoder_rejects_invalid_tolerance(tolerance_us: int) -> No
     """The tolerance must preserve the distinction between half and full bits."""
     with pytest.raises(ValueError, match="tolerance_us"):
         decode_frame([], tolerance_us=tolerance_us)
-    with pytest.raises(ValueError, match="tolerance_us"):
-        decode_burst([], tolerance_us=tolerance_us)
 
 
 @pytest.mark.parametrize(("change", "tolerance_us"), [(1, 0), (201, 200), (-201, 200)])
@@ -348,56 +333,3 @@ def test_frisquet_ers_decode_frame_rejects_bad_manchester_stuffing_and_length() 
         decode_frame(_reference_timings(levels[:-2]))
     with pytest.raises(ValueError, match="Extra bits"):
         decode_frame(_reference_timings(_levels_from_wire_bits(wire + "0")))
-
-
-@pytest.mark.parametrize(
-    ("ranks", "error"),
-    [((0, 1), "Truncated"), ((0, 2, 1), "ranks"), ((0, 0, 2), "ranks")],
-)
-def test_frisquet_ers_decode_burst_requires_three_ordered_ranks(
-    ranks: tuple[int, ...],
-    error: str,
-) -> None:
-    """Reject missing, reordered or duplicate ranks."""
-    burst = _REFERENCE["bursts"][0]
-    levels = "".join(
-        burst["messages"][rank]["gpio_half_bits"] + _GAP_LEVELS for rank in ranks
-    )
-    with pytest.raises(ValueError, match=error):
-        decode_burst(_reference_timings(levels))
-
-
-def test_frisquet_ers_decode_burst_rejects_missing_pause() -> None:
-    """Treat only the two measured inter-message low pauses as separators."""
-    first, second, third = _REFERENCE["bursts"][0]["messages"]
-    levels = first["gpio_half_bits"] + second["gpio_half_bits"]
-    levels += _GAP_LEVELS + third["gpio_half_bits"]
-    with pytest.raises(ValueError, match="low pauses"):
-        decode_burst(_reference_timings(levels))
-
-
-@pytest.mark.parametrize(
-    ("device_id", "mode", "temperature"),
-    [
-        (0x1235, FrisquetERSMode.COMFORT, 30),
-        (0x1234, FrisquetERSMode.REDUCED, 30),
-        (0x1234, FrisquetERSMode.COMFORT, 31),
-    ],
-)
-def test_frisquet_ers_decode_burst_rejects_inconsistent_fields(
-    device_id: int,
-    mode: FrisquetERSMode,
-    temperature: int,
-) -> None:
-    """Fields must agree even when every individual message is valid."""
-    first, _, third = _REFERENCE["bursts"][0]["messages"]
-    middle = FrisquetERSCommand(
-        device_id=device_id, mode=mode, flow_temperature_c=temperature
-    )
-    timings = [
-        *_reference_timings(first["gpio_half_bits"] + _GAP_LEVELS),
-        *middle._get_message_timings(1),
-        *_reference_timings(third["gpio_half_bits"] + _GAP_LEVELS),
-    ]
-    with pytest.raises(ValueError, match="disagree"):
-        decode_burst(timings)

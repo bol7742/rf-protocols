@@ -28,21 +28,19 @@ its ID, so a reported ID of `0x1234` can be passed directly as `device_id=0x1234
 
 ### Decoding
 
-```python
-from rf_protocols.commands.frisquet_ers import decode_burst
+Pass the signed microsecond timings of one captured message to `decode_frame`,
+starting at the first positive pulse. The trailing 33 ms pause is optional.
 
-first, second, third = decode_burst(timings)
-print(first.device_id, first.rank, first.mode, first.flow_temperature_c)
+```python
+from rf_protocols.commands.frisquet_ers import decode_frame
+
+frame = decode_frame(message_timings)
+print(frame.device_id, frame.rank, frame.mode, frame.flow_temperature_c)
 ```
 
-Pass the signed microsecond timings of one aligned message to
-`decode_frame(message_timings)`, or a complete three-message burst to
-`decode_burst(timings)`. Start at the first positive
-pulse. A message may include its trailing 33 ms pause. A burst needs both
-inter-message pauses and may include the final one. Each decoded frame exposes
-the 16 original message bytes as `logical_bytes`.
+Each decoded frame exposes the 16 original message bytes as `logical_bytes`.
 
-Both functions accept an absolute tolerance per duration of 200 µs by default.
+The default absolute tolerance is 200 µs per duration.
 Use `tolerance_us=0` for exact nominal timings. For a single ESPHome RMT message
 whose final signed entry is an idle marker, pass the receiver's configured
 threshold, for example `decode_frame(message_timings, idle_us=10_000)`.

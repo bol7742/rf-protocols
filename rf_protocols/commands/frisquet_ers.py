@@ -153,29 +153,6 @@ def _validate_tolerance(tolerance_us: int) -> None:
         raise ValueError("tolerance_us must be an integer in range 0..412")
 
 
-def _validate_timings(timings: Sequence[int]) -> None:
-    for index, duration in enumerate(timings):
-        if (
-            isinstance(duration, bool)
-            or not isinstance(duration, int)
-            or duration == 0
-            or (duration > 0) != (index % 2 == 0)
-        ):
-            raise ValueError(
-                "Timings must be alternating signed integers starting high"
-            )
-
-
-def _pause_low_halves(timing: int, tolerance_us: int) -> int | None:
-    """Recognize a low pause and count any merged trailing data half-bit."""
-    excess = -timing - _MESSAGE_GAP_US
-    if abs(excess) <= tolerance_us:
-        return 0
-    if abs(excess - _HALF_BIT_US) <= tolerance_us:
-        return 1
-    return None
-
-
 def _iter_received_bits(levels: list[bool]) -> Iterator[int]:
     previous_level = False
     for first, second in batched(levels, 2, strict=True):
@@ -239,16 +216,32 @@ def _parse_frame(message: bytes) -> FrisquetERSFrame:
     )
 
 
-def _decode_timings(
+def _expand_timings(
     timings: Sequence[int],
     tolerance_us: int,
     *,
-    trailing_low: bool = False,
-    rmt_low_idle: bool = False,
-) -> FrisquetERSFrame:
+    allow_pause: bool,
+) -> list[bool]:
     levels: list[bool] = []
-    for timing in timings:
+    last_index = len(timings) - 1
+    for index, timing in enumerate(timings):
+        if (
+            isinstance(timing, bool)
+            or not isinstance(timing, int)
+            or timing == 0
+            or (timing > 0) != (index % 2 == 0)
+        ):
+            raise ValueError(
+                "Timings must be alternating signed integers starting high"
+            )
+
         duration = abs(timing)
+        if allow_pause and index == last_index and timing < 0:
+            if abs(duration - _MESSAGE_GAP_US) <= tolerance_us:
+                break
+            if abs(duration - (_MESSAGE_GAP_US + _HALF_BIT_US)) <= tolerance_us:
+                duration -= _MESSAGE_GAP_US
+
         halves = (duration + _HALF_BIT_US // 2) // _HALF_BIT_US
         if (
             halves not in (1, 2)
@@ -257,20 +250,7 @@ def _decode_timings(
         ):
             raise ValueError("Invalid Frisquet ERS pulse duration or frame length")
         levels.extend([timing > 0] * halves)
-
-    if trailing_low or (rmt_low_idle and len(levels) % 2 and levels[-1]):
-        levels.append(False)
-
-    return _parse_frame(_decode_logical_bytes(levels))
-
-
-def _decode_with_optional_pause(
-    timings: Sequence[int], tolerance_us: int
-) -> FrisquetERSFrame:
-    pause_halves = _pause_low_halves(timings[-1], tolerance_us) if timings else None
-    if pause_halves is None:
-        return _decode_timings(timings, tolerance_us)
-    return _decode_timings(timings[:-1], tolerance_us, trailing_low=pause_halves == 1)
+    return levels
 
 
 def decode_frame(
@@ -287,57 +267,20 @@ def decode_frame(
     Invalid captures raise ``ValueError``.
     """
     _validate_tolerance(tolerance_us)
-    if idle_us is None:
-        _validate_timings(timings)
-        return _decode_with_optional_pause(timings, tolerance_us)
-
-    if not isinstance(idle_us, int) or idle_us <= 2 * _HALF_BIT_US + tolerance_us:
-        raise ValueError("idle_us must be an integer longer than a data pulse")
-    if not timings or not isinstance(timings[-1], int) or abs(timings[-1]) != idle_us:
-        raise ValueError("Missing or invalid RMT idle marker")
-    data = timings[:-1]
-    _validate_timings(data)
-    return _decode_timings(data, tolerance_us, rmt_low_idle=timings[-1] < 0)
-
-
-def decode_burst(
-    timings: Sequence[int], *, tolerance_us: int = _DEFAULT_TOLERANCE_US
-) -> tuple[FrisquetERSFrame, FrisquetERSFrame, FrisquetERSFrame]:
-    """Decode three aligned messages from one signed timing sequence.
-
-    The messages must be separated by 33 ms low pauses and agree on identity,
-    mode and setpoint. The last pause is optional. Invalid captures raise
-    ``ValueError``.
-    """
-    _validate_tolerance(tolerance_us)
-    _validate_timings(timings)
-    pauses = [
-        index
-        for index, timing in enumerate(timings)
-        if _pause_low_halves(timing, tolerance_us) is not None
-    ]
-    if len(pauses) == _BURST_SIZE and pauses[-1] == len(timings) - 1:
-        pauses.pop()
-    if len(pauses) != _BURST_SIZE - 1:
-        raise ValueError("Expected three Frisquet ERS messages separated by low pauses")
-
-    first_end, second_end = pauses
-    first = _decode_with_optional_pause(timings[: first_end + 1], tolerance_us)
-    second = _decode_with_optional_pause(
-        timings[first_end + 1 : second_end + 1], tolerance_us
-    )
-    third = _decode_with_optional_pause(timings[second_end + 1 :], tolerance_us)
-    for rank, frame in enumerate((first, second, third)):
-        if frame.rank != rank:
-            raise ValueError(
-                "Frisquet ERS messages must have ranks 0, 1 and 2 in order"
-            )
-        if (frame.device_id, frame.mode, frame.flow_temperature_c) != (
-            first.device_id,
-            first.mode,
-            first.flow_temperature_c,
+    rmt_low_idle = False
+    if idle_us is not None:
+        if not isinstance(idle_us, int) or idle_us <= 2 * _HALF_BIT_US + tolerance_us:
+            raise ValueError("idle_us must be an integer longer than a data pulse")
+        if (
+            not timings
+            or not isinstance(timings[-1], int)
+            or abs(timings[-1]) != idle_us
         ):
-            raise ValueError(
-                "Frisquet ERS messages disagree on identity, mode or setpoint"
-            )
-    return first, second, third
+            raise ValueError("Missing or invalid RMT idle marker")
+        rmt_low_idle = timings[-1] < 0
+        timings = timings[:-1]
+
+    levels = _expand_timings(timings, tolerance_us, allow_pause=idle_us is None)
+    if rmt_low_idle and len(levels) % 2 and levels[-1]:
+        levels.append(False)
+    return _parse_frame(_decode_logical_bytes(levels))
